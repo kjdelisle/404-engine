@@ -3,6 +3,7 @@
 # headers, src/q4e_d2.cu) and two plain C++ files; no CMake, no third-party code.
 #
 #   bash engine-q4e/build.sh                          # nvcc from PATH, host compiler according to the toolkit
+#   ARCH=sm_70 bash engine-q4e/build.sh               # two Tesla V100 / V100S
 #   CUDA=/usr/local/cuda-12.4 bash engine-q4e/build.sh
 #   BENCH=1 bash engine-q4e/build.sh                  # also the chunked-read bench (build/pf_bench)
 #   bash engine-q4e/build.sh --p5000                  # two Quadro P5000 (sm_61), build-p5000/q4e
@@ -40,6 +41,7 @@ if [ "$P5000" = 1 ]; then
 fi
 QARCH=60
 [ "$ARCH" = sm_61 ] && QARCH=61
+# sm_70 keeps Q4E_ARCH=60: V100 uses the same f16 prompt path as the P100
 F16=${F16:-0}
 if [ "$F16" = 1 ] && [ "$P5000" != 1 ]; then die "F16=1 is the P5000 comparison build: add --p5000"; fi
 . "$ROOT/scripts/toolchain.sh"

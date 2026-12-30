@@ -23,6 +23,11 @@ struct DraftRate {
     DraftRate() {
         static const double w0[9] = {0., 5.95, 6.95, 8.0, 9.35, 10.8, 15.4, 17.5, 19.6};   // 175 W, the layer behind the window (28 Dec, E47; the stock's: 9.1 11.2 13.6 16.4 19.2 21.3 23.3 25.3)
         for (int t = 0; t <= ROWS + 1; ++t) w[t] = t < 9 ? w0[t] : w0[8] + 2.35 * (t - 8);
+        if (const char* e = std::getenv("Q4E_DRAFT_W")) {   // optional row costs, ms, for 1..8 rows
+            double v[8]; int n = 0; const char* s = e;
+            while (n < 8 && *s) { char* end = nullptr; v[n] = std::strtod(s, &end); if (end == s) break; n++; s = end; if (*s == ',') s++; }
+            if (n == 8) for (int t = 1; t <= 8; ++t) w[t] = v[t - 1];
+        }
         const char* e = std::getenv("Q4E_DRAFT_RATE_LEARN");
         if (e) learn = std::atof(e);
         reply();

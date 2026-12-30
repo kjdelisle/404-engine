@@ -755,6 +755,7 @@ struct Card {
     unsigned* d_hdone = nullptr;
     HeadCopy hq, hdq;               // Q4E_ON=qhead: the output matrix in 4 bits, the draft list's rows in 2; each launch's own words; the last window's x, for the logits (need_logits)
     unsigned *hq_w = nullptr, *hdq_w = nullptr, *hq_o = nullptr, *hdq_o = nullptr;   // (.. _o: the other card's)
+    unsigned short* hq_scr = nullptr; unsigned* hq_meta = nullptr; float* hq_fn = nullptr;
     float* w_hx = nullptr;
     bool hout[TS + 1] = {};         // windows of T: the head is not in the graph, main_head launches it
     NoiseKey *d_nk = nullptr, *h_nk = nullptr;   // the reply's noise (Q4E_ON=couple; temp 0: none)
@@ -2885,7 +2886,7 @@ struct Engine {
     static bool flow() { return on("leapflow"); }
     // Q4E_ON=solo (28 Dec, with mix5): the mixers without an exchange in front of them (the first layer's, the one behind PLE, the draft layer's first) and the two in front of a head in
     // k_w_mix5 as well, and the draft layer's last exchange in its mixer's launch
-    static bool solo_on(const Card& kc) { return s_T >= 1 && s_T <= MIX5_T && !s_multi && on("solo") && on("mix5") && flow() && leap("leapin") && joint_on(kc) && kc.f_none && nsm() == 56; }
+    static bool solo_on(const Card& kc) { return s_T >= 1 && s_T <= MIX5_T && !s_multi && on("solo") && on("mix5") && flow() && leap("leapin") && joint_on(kc) && kc.f_none && nsm() >= 56; }  // V100: 80 SMs; mix5 still launches 56 blocks
     static inline bool s_rot[2] = {false, false}, s_lrot[2] = {false, false};    // the graph being made has made its rotations (k_w_rot; k_l_rot)
     static inline bool s_sent[2] = {false, false};   // the coming joint launch finds its card's rows sent on already
     static void w_exchange_combine(const Card& kc, const Mat* next = nullptr, bool mixer_next = false) {
@@ -3250,16 +3251,32 @@ struct Engine {
     }
     // Q4E_ON=qhead (28 Dec 2026, 404 Engine; q4e_head.cuh): the winner by a pass over 4 bits a weight and the file's weights for the few rows left. The logits themselves are made when somebody asks
     static inline bool s_hout = false;
-    static bool qhead_ok(const Card& kc, int T) { return T >= 1 && T <= 5 && nsm() == 56 && kc.hq.P && on("qhead") && on("khead") && !kc.out.q8 && kc.out.type == T_Q6_K; }
+    static bool qhead_ok(const Card& kc, int T) { return T >= 1 && T <= 5 && nsm() >= 56 && kc.hq.P && on("qhead") && on("khead") && !kc.out.q8 && kc.out.type == T_Q6_K; }  // V100: qhead launches QH_NB=56
     void head_copies() {
         for (auto& kc : k) {
             CK(cudaSetDevice(kc.dev));
-            if (nsm() != 56 || !on("qhead") || kc.out.q8 || kc.out.type != T_Q6_K) continue;
+            if (nsm() < 56 || !on("qhead") || kc.out.q8 || kc.out.type != T_Q6_K) continue;
             if (!kc.hq.P) {
                 kc.hq = head_copy(kc.out.d, VOCAB / 2, nullptr, false, kc.st);
-                CK(cudaMalloc(&kc.hq_w, HEAD_WORDS * 4));
-                CK(cudaMalloc(&kc.hdq_w, HEAD_WORDS * 4));
+                // qhead writes the other card's `mine` words through `peer`. Without P2P those
+                // stores are illegal, so keep the tiny head mailboxes in mapped host memory.
+                if (pf::g_p2pchk.status == 0) {
+                    CK(cudaMalloc(&kc.hq_w, HEAD_WORDS * 4));
+                    CK(cudaMalloc(&kc.hdq_w, HEAD_WORDS * 4));
+                } else {
+                    void *h0 = nullptr, *h1 = nullptr;
+                    CK(cudaHostAlloc(&h0, HEAD_WORDS * 4, cudaHostAllocMapped | cudaHostAllocPortable));
+                    CK(cudaHostAlloc(&h1, HEAD_WORDS * 4, cudaHostAllocMapped | cudaHostAllocPortable));
+                    CK(cudaHostGetDevicePointer((void**) &kc.hq_w, h0, 0));
+                    CK(cudaHostGetDevicePointer((void**) &kc.hdq_w, h1, 0));
+                }
                 CK(cudaMalloc(&kc.w_hx, 5 * N * 4));
+                if (!kc.hq_scr) {
+                    const size_t nb = 56;
+                    CK(cudaMalloc(&kc.hq_scr, nb * ( (5 + 1) * 90 * 32 + 90 ) * sizeof(unsigned short)));
+                    CK(cudaMalloc(&kc.hq_meta, nb * sizeof(unsigned)));
+                    CK(cudaMalloc(&kc.hq_fn, nb * 5 * 3 * sizeof(float)));
+                }
                 head_reset(kc.hq_w), head_reset(kc.hdq_w);
             }
             if (!kc.hdq.P && kc.dout.d && !kc.dout.q8 && kc.dout.type == T_Q6_K && kc.d_dids) kc.hdq = head_copy(kc.dout.d, kc.nd, kc.d_dids, true, kc.st);
@@ -3272,8 +3289,10 @@ struct Engine {
     void main_head(Card& kc, int T, bool full) {   // behind a window's graph that has no head
         CK(cudaSetDevice(kc.dev));
         const int M = VOCAB / 2;
-        const HeadCall h{kc.hq, kc.out.d, kc.c * M, kc.w_mixed, kc.w_am, kc.w_hx, kc.hq_w, kc.hq_o, kc.d_hbest, kc.d_hdone, kc.d_pos, couple(kc) ? (const void*) kc.d_nk : (const void*) kc.f_none};
-        if (!full && head_go(T, h, false, kc.st)) return;
+        HeadCall h{kc.hq, kc.out.d, kc.c * M, kc.w_mixed, kc.w_am, kc.w_hx, kc.hq_w, kc.hq_o, kc.d_hbest, kc.d_hdone, kc.d_pos, couple(kc) ? (const void*) kc.d_nk : (const void*) kc.f_none};
+        h.scr_usgid = kc.hq_scr; h.scr_meta = kc.hq_meta; h.scr_fn = kc.hq_fn;
+        if (!full && pf::g_p2pchk.status == 0 && head_go(T, h, false, kc.st)) return;
+        if (!full && pf::g_p2pchk.status != 0 && head_go_pre(T, h, false, kc.st)) return;
         s_T = T;
         with_T([&](auto tt) {
             constexpr int TN = decltype(tt)::value;
@@ -4822,6 +4841,16 @@ struct Engine {
         s_hout = false;
         if (hout)
             for (auto& kc : k) main_head(kc, T, full);
+        if (hout && !full && pf::g_p2pchk.status != 0) {
+            for (auto& kc : k) { CK(cudaSetDevice(kc.dev)); CK(cudaStreamSynchronize(kc.st)); }
+            for (auto& kc : k) {
+                CK(cudaSetDevice(kc.dev));
+                const int M = VOCAB / 2;
+                HeadCall h{kc.hq, kc.out.d, kc.c * M, kc.w_mixed, kc.w_am, kc.w_hx, kc.hq_w, kc.hq_o, kc.d_hbest, kc.d_hdone, kc.d_pos, couple(kc) ? (const void*) kc.d_nk : (const void*) kc.f_none};
+                h.scr_usgid = kc.hq_scr; h.scr_meta = kc.hq_meta; h.scr_fn = kc.hq_fn;
+                head_go_post(T, h, false, kc.st);
+            }
+        }
         hx_T = hout && !full ? T : 0;
         if (launched ? T <= TS && k[0].rec_w[lg][T] : s_nrec > 0) side ^= 1;
         if (fold && !two) {
@@ -4881,7 +4910,7 @@ struct Engine {
         s_rot[kc.c] = s_lrot[kc.c] = false;
         k_mtp_in<<<dim3(HC + 1, tg()), 256, 0, kc.st>>>(kc.m_e, kc.m_h, kc.enorm, kc.hnorm, kc.m_x, EPS, kc.d_T, one || two ? 1 : 0);
         // Q4E_ON=ehw (28 Dec, q4e_eh.cuh; the same bits): the four streams' common half once, all rows in one wave (3 rows: 182 -> 43 us)
-        const bool ehw = (one || two) && kc.eh.q8 && kc.eh.nrows == N && kc.eh.ncols == 2 * N && nsm() == 56 && on("ehw") && leap_eh(s_T, kc.eh.q8, kc.eh.q8d, kc.m_x, kc.w_res, kc.st);
+        const bool ehw = (one || two) && kc.eh.q8 && kc.eh.nrows == N && kc.eh.ncols == 2 * N && nsm() >= 56 && on("ehw") && leap_eh(s_T, kc.eh.q8, kc.eh.q8d, kc.m_x, kc.w_res, kc.st);
         if (ehw) {
         } else if (one)
             with_T([&](auto tt) {
@@ -4910,7 +4939,7 @@ struct Engine {
         if (jn) CK(cudaMemcpyAsync(kc.m_out, kc.w_res, (size_t) tg() * D * 4, cudaMemcpyDeviceToDevice, kc.st));
         // Q4E_ON=dhead (28 Dec, 404 Engine): the head and k_w_argmax_p in one launch, the logits not kept (Q4E_TREESTAT reads them). The same drafts; their
         // probabilities to the last bits
-        if (kc.hdq.P && s_T >= 1 && on("qhead") && on("dhead") && !s_multi && !std::getenv("Q4E_TREESTAT") &&
+        if (pf::g_p2pchk.status == 0 && kc.hdq.P && s_T >= 1 && on("qhead") && on("dhead") && !s_multi && !std::getenv("Q4E_TREESTAT") &&
             head_go(s_T, HeadCall{kc.hdq, kc.dout.d, 0, kc.w_mixed, kc.m_am, nullptr, kc.hdq_w, kc.hdq_o, kc.d_hbest, kc.d_hdone, kc.d_pos, couple(kc) ? (const void*) kc.d_nk : (const void*) kc.f_none}, true, kc.st)) return;
         if (!kc.dout.q8 && kc.dout.type == T_Q6_K && s_T >= 1 && s_T <= 8 && on("dhead") && !std::getenv("Q4E_TREESTAT")) {
             with_T([&](auto tt) {

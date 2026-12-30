@@ -103,7 +103,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ "$MODEL/$ENGINE/$QUANT/$PICTURES/$P5000" = qwen4_35b/q4e/q4_k_xl/0/0 ] ||
-  die "404 Engine runs Qwen4-35B-A3B UD-Q4_K_XL on two Tesla P100 only; for other models and cards: https://github.com/Megla123/Scream-P100"
+  die "404 Engine runs Qwen4-35B-A3B UD-Q4_K_XL on two Tesla P100 or two Tesla V100; for other models and cards: https://github.com/Megla123/Scream-P100"
 [ "$RAM" != 64 ] || [ "$MODEL" != edge0 ] || die "--ram 64: not with Edge0 (its profile needs 96 GB); the IQ3_S file or the UD-Q4_K_XL"
 [ "$RAM" != 64 ] || [ "$FAST" = 0 ] || die "--ram 64: the exact UD-Q4_K_XL only; the fast profile below 96 GB is --ram 32 (it runs on 64 GB too)"
 [ "$RAM" != 32 ] || { [ "$MODEL" = q4_k_xl ] && [ "$CODER$FAST" != 00 ]; } ||
@@ -216,6 +216,10 @@ pick_pair() {   # lines "index used numa" -> "i,j"
 GPU_LIST=0,1
 CARDNAME="Tesla P100"
 CARDRE="P100"
+if command -v nvidia-smi >/dev/null && nvidia-smi --query-gpu=name --format=csv,noheader | grep -q V100; then
+  CARDNAME="Tesla V100"
+  CARDRE="V100"
+fi
 [ "$P5000" = 0 ] || { CARDNAME="Quadro P5000"; CARDRE="P5000"; }
 if [ -n "$GPU" ]; then
   GPU_LIST=$GPU

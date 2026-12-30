@@ -14,6 +14,6 @@ for _ in range(3): run(tasks[0])   # warm-up, not counted
 v = []
 for i, t in enumerate(tasks, 1): v.append(run(t)); print(f'\r{i}/{len(tasks)}  {v[-1]:.0f} tok/s   ', end='', flush=True)
 try:
-    g = [x.split(', ') for x in subprocess.check_output(['nvidia-smi', '--query-gpu=name,power.limit', '--format=csv,noheader'], text=True).strip().split('\n')]; g = [x for x in g if 'P100' in x[0]] or g; cards = f'{len(g)}x {g[0][0]} at {g[0][1]}'
+    g = [x.split(', ') for x in subprocess.check_output(['nvidia-smi', '--query-gpu=name,power.limit', '--format=csv,noheader'], text=True).strip().split('\n')]; g = [x for x in g if 'P100' in x[0] or 'V100' in x[0]] or g; cards = f'{len(g)}x {g[0][0]} at {g[0][1]}'
 except Exception: cards = 'cards unknown'
 print(f'\n\n404 Engine | {cards} | {len(v)} Python tasks | middle {statistics.median(v):.0f} tok/s | top {max(v):.0f} | {sum(x >= 404 for x in v)} at 404 or more')

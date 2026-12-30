@@ -12,6 +12,10 @@ constexpr size_t HEAD_WORDS = 2 * 7 * 5 * 56 + 2 * 7 * 5 + 2 + 64 + 16;   // a l
 void head_reset(unsigned* words);
 struct HeadCall {
     HeadCopy c; const uint8_t* W; int base; const float* X; float *out, *hx; unsigned *words, *peer; unsigned long long* best; unsigned* done; const int* pos; const void* nk;
+    unsigned short* scr_usgid = nullptr; unsigned* scr_meta = nullptr; float* scr_fn = nullptr;
 };
 bool head_go(int T, const HeadCall& h, bool draft, cudaStream_t st);   // windows of 1 to 5 on a card of 56 SMs; false: nothing was launched
+bool head_go_pre(int T, const HeadCall& h, bool draft, cudaStream_t st);
+bool head_go_post(int T, const HeadCall& h, bool draft, cudaStream_t st);
+constexpr size_t head_scratch_bytes();
 }  // namespace q4e

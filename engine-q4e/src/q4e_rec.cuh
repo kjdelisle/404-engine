@@ -48,7 +48,7 @@ __device__ __forceinline__ float2 rc_take(unsigned a) {
 #pragma unroll 1
     do {
         asm volatile("ld.volatile.shared.v2.u32 {%0, %1}, [%2];" : "=r"(x), "=r"(y) : "r"(a));
-        asm volatile("{\n\t.reg .pred p, q;\n\t.reg .u32 m;\n\tmax.u32 m, %1, %2;\n\tsetp.eq.u32 p, m, 0xFFFFFFFF;\n\tvote.any.pred q, p;\n\tselp.u32 %0, 1, 0, q;\n\t}" : "=r"(go) : "r"(x), "r"(y));
+        asm volatile("{\n\t.reg .pred p, q;\n\t.reg .u32 m, mask;\n\tmax.u32 m, %1, %2;\n\tsetp.eq.u32 p, m, 0xFFFFFFFF;\n\tmov.u32 mask, 0xFFFFFFFF;\n\tvote.sync.any.pred q, p, mask;\n\tselp.u32 %0, 1, 0, q;\n\t}" : "=r"(go) : "r"(x), "r"(y));
     } while (go);
     asm volatile("st.volatile.shared.v2.u32 [%0], {%1, %1};" :: "r"(a), "r"(XNONE) : "memory");
     return make_float2(__uint_as_float(x), __uint_as_float(y));
@@ -60,7 +60,7 @@ __device__ __forceinline__ void rc_till(unsigned a) {
 #pragma unroll 1
     for (unsigned n = 0;; ++n) {
         asm volatile("ld.volatile.shared.v4.u32 {%0, %1, %2, %3}, [%4];" : "=r"(x), "=r"(y), "=r"(z), "=r"(w) : "r"(a));
-        asm volatile("{\n\t.reg .pred p, q;\n\t.reg .b32 m;\n\tand.b32 m, %1, %2;\n\tand.b32 m, m, %3;\n\tand.b32 m, m, %4;\n\tsetp.eq.u32 p, m, 0;\n\tvote.any.pred q, p;\n\tselp.u32 %0, 1, 0, q;\n\t}" : "=r"(go) : "r"(x), "r"(y), "r"(z), "r"(w) : "memory");
+        asm volatile("{\n\t.reg .pred p, q;\n\t.reg .b32 m, mask;\n\tand.b32 m, %1, %2;\n\tand.b32 m, m, %3;\n\tand.b32 m, m, %4;\n\tsetp.eq.u32 p, m, 0;\n\tmov.u32 mask, 0xFFFFFFFF;\n\tvote.sync.any.pred q, p, mask;\n\tselp.u32 %0, 1, 0, q;\n\t}" : "=r"(go) : "r"(x), "r"(y), "r"(z), "r"(w) : "memory");
         if (!go) break;
         if (n == FLOW_TRIES) __trap();
     }

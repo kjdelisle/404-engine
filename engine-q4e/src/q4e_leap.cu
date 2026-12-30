@@ -151,12 +151,13 @@ bool leap_moe(int T, const MoeCall& m, int sms, cudaStream_t st) {
     if (T < 1 || T > 8 || sms < T) return false;
     auto run = [&](auto g, auto d) {
         constexpr int TG = decltype(g)::value, TD = decltype(d)::value;
-        if (m.hz && sms == 56) {
-            const lk::MoezPlan p = lk::moez_plan(T, sms);
+        if (m.hz && sms >= 56) {
+            const int nb = 56;   // k_moe_z counters are laid out for 56 blocks; V100 has more SMs
+            const lk::MoezPlan p = lk::moez_plan(T, nb);
             with_rows(p.T0, [&](auto t) {
                 constexpr int TS = decltype(t)::value;
                 if constexpr (TS <= 4)
-                    lk::k_moe_z<TG, TD, TS><<<sms, 17 * 32, lk::moez_sm(p), st>>>(m.G, m.U, m.Dw, m.sel, m.wsel, m.x, m.hz, m.y, m.shq, (const __half*) m.shd, m.shh, m.gs, m.gstride, T, p, 0u, m.mz);
+                    lk::k_moe_z<TG, TD, TS><<<nb, 17 * 32, lk::moez_sm(p), st>>>(m.G, m.U, m.Dw, m.sel, m.wsel, m.x, m.hz, m.y, m.shq, (const __half*) m.shd, m.shh, m.gs, m.gstride, T, p, 0u, m.mz);
             });
         } else if (m.merge && m.hx && T > 1 && sms >= lk::LEAP_T * lk::N / 512 && sms <= 56)
             lk::k_moe_m<TG, TD><<<sms, 512, lk::moem_sm(T), st>>>(m.G, m.U, m.Dw, m.sel, m.wsel, m.x, m.hx, m.y, m.shq, (const __half*) m.shd, m.shh, m.gs, m.gstride, T, lk::xp_inv(T),

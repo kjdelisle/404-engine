@@ -37,6 +37,33 @@ template <int T> static void go(const HeadCall& h, bool draft, cudaStream_t st) 
     else hd::k_q_head<T, false><<<hd::QH_NB, hd::QH_W * 32, hd::QhShape<T, false>::SM, st>>>(h.c.P, h.c.se, h.W, h.c.M, h.base, h.X, h.out, h.hx, ws, h.best, h.done, h.pos, nk);
     HDK(cudaGetLastError());
 }
+constexpr size_t head_scratch_bytes() {
+    return (size_t) hd::QH_NB * ((hd::QH_SCR_US + hd::QH_CAP) * sizeof(unsigned short) + sizeof(unsigned) + hd::QH_SCR_F * sizeof(float));
+}
+template <int T> static void go_pre(const HeadCall& h, bool draft, cudaStream_t st) {
+    unsigned* const e = h.words + HD_X; const hd::QhWords ws{h.words, e, e + 60, (float*) (e + 64), 0u, h.words + HD_L, h.peer + HD_L}; const auto* nk = (const hd::NoiseKey*) h.nk;
+    const hd::QhScratch sc{h.scr_usgid, h.scr_meta, h.scr_fn};
+    if (draft) hd::k_q_head_pre<T, true><<<hd::QH_NB, hd::QH_W * 32, hd::QhShape<T, true>::SM, st>>>(h.c.P, h.c.se, h.W, h.c.M, h.base, h.X, h.out, h.hx, ws, h.best, h.done, h.pos, nk, sc);
+    else hd::k_q_head_pre<T, false><<<hd::QH_NB, hd::QH_W * 32, hd::QhShape<T, false>::SM, st>>>(h.c.P, h.c.se, h.W, h.c.M, h.base, h.X, h.out, h.hx, ws, h.best, h.done, h.pos, nk, sc);
+    HDK(cudaGetLastError());
+}
+template <int T> static void go_post(const HeadCall& h, bool draft, cudaStream_t st) {
+    unsigned* const e = h.words + HD_X; const hd::QhWords ws{h.words, e, e + 60, (float*) (e + 64), 0u, h.words + HD_L, h.peer + HD_L}; const auto* nk = (const hd::NoiseKey*) h.nk;
+    const hd::QhScratch sc{h.scr_usgid, h.scr_meta, h.scr_fn};
+    if (draft) hd::k_q_head_post<T, true><<<hd::QH_NB, hd::QH_W * 32, hd::QhShape<T, true>::SM, st>>>(h.c.P, h.c.se, h.W, h.c.M, h.base, h.X, h.out, h.hx, ws, h.best, h.done, h.pos, nk, sc);
+    else hd::k_q_head_post<T, false><<<hd::QH_NB, hd::QH_W * 32, hd::QhShape<T, false>::SM, st>>>(h.c.P, h.c.se, h.W, h.c.M, h.base, h.X, h.out, h.hx, ws, h.best, h.done, h.pos, nk, sc);
+    HDK(cudaGetLastError());
+}
+bool head_go_pre(int T, const HeadCall& h, bool draft, cudaStream_t st) {
+    if (!h.c.P || !h.scr_usgid || h.c.M > hd::QH_NB * hd::QH_G * (draft ? hd::QH_W : 71)) return false;
+    switch (T) { case 1: go_pre<1>(h, draft, st); return true; case 2: go_pre<2>(h, draft, st); return true; case 3: go_pre<3>(h, draft, st); return true; case 4: go_pre<4>(h, draft, st); return true; case 5: go_pre<5>(h, draft, st); return true; }
+    return false;
+}
+bool head_go_post(int T, const HeadCall& h, bool draft, cudaStream_t st) {
+    if (!h.c.P || !h.scr_usgid || h.c.M > hd::QH_NB * hd::QH_G * (draft ? hd::QH_W : 71)) return false;
+    switch (T) { case 1: go_post<1>(h, draft, st); return true; case 2: go_post<2>(h, draft, st); return true; case 3: go_post<3>(h, draft, st); return true; case 4: go_post<4>(h, draft, st); return true; case 5: go_post<5>(h, draft, st); return true; }
+    return false;
+}
 bool head_go(int T, const HeadCall& h, bool draft, cudaStream_t st) {
     if (!h.c.P || h.c.M > hd::QH_NB * hd::QH_G * (draft ? hd::QH_W : 71)) return false;
     switch (T) {
